@@ -1,0 +1,8 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+/frontend/node_modules/
+/dist/
+syncctl
+syncctl.exe

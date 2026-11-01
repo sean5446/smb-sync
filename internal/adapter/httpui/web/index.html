@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>syncctl</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<header>
+  <h1>syncctl</h1>
+  <div class="paths"><span id="config-path"></span><span id="db-path"></span></div>
+</header>
+
+<main>
+  <aside>
+    <section>
+      <div class="sec-head"><h2>Connections</h2><button id="add-connection">Add</button></div>
+      <ul id="connections" class="list"></ul>
+    </section>
+    <section>
+      <div class="sec-head"><h2>Mappings</h2><button id="add-mapping">Add</button></div>
+      <ul id="mappings" class="list"></ul>
+    </section>
+  </aside>
+
+  <div id="detail">
+    <p class="empty">Select a mapping, or add one.</p>
+  </div>
+</main>
+
+<div id="modal" class="hidden"><div class="sheet" id="sheet"></div></div>
+<div id="toast" class="hidden"></div>
+
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>
