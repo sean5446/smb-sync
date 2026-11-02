@@ -4,5 +4,8 @@
 *.db-shm
 /frontend/node_modules/
 /dist/
-syncctl
-syncctl.exe
+# Anchored to the repo root. Unanchored, "syncctl" matches any path component
+# with that name, which silently swallowed the cmd/syncctl/ directory and left
+# the module with no entrypoint to build.
+/syncctl
+/syncctl.exe
