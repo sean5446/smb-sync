@@ -60,7 +60,7 @@ func classifyFirstSight(l, r *core.Entry, tol int64) (core.Status, string) {
 		}
 		// Present on both sides, different, and no common ancestor to say
 		// which one moved. The user has to choose.
-		return core.StatusConflictModified, "differs on both sides, with no baseline to say which changed"
+		return core.StatusConflictModified, "differs on both sides, and was never recorded as in sync, so there is nothing to say which side changed"
 	case l != nil:
 		return core.StatusNewLocal, ""
 	default:

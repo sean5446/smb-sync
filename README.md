@@ -1,5 +1,7 @@
 # smb-sync
 
+[![CI](https://github.com/sean5446/smb-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/sean5446/smb-sync/actions/workflows/ci.yml)
+
 Compare and two-way sync local drives with SMB shares, without mounting them.
 
 Built because Meld and Unison both hang when scanning network drives: they work
@@ -22,36 +24,187 @@ start with a small folder.
 
 ## Build
 
-```
+```bash
 go build -o syncctl ./cmd/syncctl
 ```
 
 Go 1.27+. No cgo, no Node, no GUI toolkit. Builds for Linux, Windows, and macOS.
 
-## Use
+Examples below say `./syncctl`, which is what you have straight after a build.
+Drop the `./` once it is on your PATH:
 
-Everything below has an equivalent in the UI, and the UI has nothing the CLI
-cannot do. They read the same config and the same database, so you can start a
-comparison in one and resolve it in the other.
+```bash
+sudo install -m 0755 syncctl /usr/local/bin/syncctl
+```
+
+### Prebuilt binaries
+
+Every push to `main` builds five targets and attaches them to the run, under
+**Actions → CI → the run → Artifacts**:
+
+| Target | Artifact |
+|---|---|
+| Linux x86-64 | `syncctl-linux-amd64` |
+| Linux ARM64 | `syncctl-linux-arm64` |
+| Windows x86-64 | `syncctl-windows-amd64.exe` |
+| macOS Apple Silicon | `syncctl-darwin-arm64` |
+| macOS Intel | `syncctl-darwin-amd64` |
+
+They are pure-Go, statically linked, and cross-compiled from one Linux runner,
+so there is no toolchain to install and nothing to match against your libc.
+Mark it executable after downloading:
+
+```bash
+chmod +x syncctl-linux-amd64
+```
+
+#### A caveat on the macOS builds
+
+They build and run, but macOS is a **deferred target** (Phase 8 in
+[PLAN.md](PLAN.md)) and the binaries are best-effort rather than supported, for
+two reasons.
+
+The first is cosmetic: they are unsigned and un-notarized, so anything
+downloaded through a browser is quarantined and refuses to launch. Strip the
+attribute, having satisfied yourself where the file came from:
+
+```bash
+xattr -d com.apple.quarantine syncctl-darwin-arm64
+```
+
+The second is not cosmetic. The safe-replace sequence depends on a rename that
+refuses to overwrite an existing file. Linux has `RENAME_NOREPLACE` and Windows
+has `MoveFileEx` without the replace flag; macOS has `renamex_np`, but it is not
+exposed by `golang.org/x/sys/unix`, so the darwin build falls back to
+check-then-rename. The per-mapping lock means another `syncctl` cannot exploit
+that window, so the only exposure is a *different* application writing into the
+destination path in the instant between the check and the rename. Narrow, but
+real, and it is why macOS is not called supported yet.
+
+Building from source on a Mac has exactly the same gap — it is a property of the
+code, not of how the binary was produced.
+
+## Try it in a minute, without a server
+
+Local-to-local is a first-class mapping, so the whole tool can be exercised on
+two ordinary folders. Nothing here touches a network.
+
+```bash
+mkdir -p demo/master/Movies demo/backup/Movies
+printf 'same on both' > demo/master/Movies/holiday.mkv
+printf 'same on both' > demo/backup/Movies/holiday.mkv
+printf 'only on master' > demo/master/Movies/wedding.mkv
+cd demo
+```
+
+Create a mapping between them. `--config` and `--db` keep this experiment out of
+your real configuration; leave them off to use the per-user defaults.
+
+```bash
+../syncctl --config cfg.json --db state.db \
+  mappings add --name demo --local ./master --remote-local ./backup
+```
+
+Compare. Nothing is written:
+
+```bash
+../syncctl --config cfg.json --db state.db diff --mapping 1
+```
 
 ```
-syncctl connections add --name nas --host 192.168.1.10 --user youruser
-syncctl shares list --connection nas
-syncctl mappings add --name video --local /mnt/m/Video --connection nas --share Video
-syncctl scan --mapping 1
-syncctl diff --mapping 1
-syncctl doctor
+STATUS     LOCAL                   REMOTE  PATH
+new local  14 B  2026-11-07 06:51  -       Movies/wedding.mkv
+
+1 difference: 1 new local (2 same)
+
+No baseline yet: one-sided files are treated as additions and
+deletions cannot be detected. If both sides are already aligned, run
+  syncctl baseline adopt --mapping N
+```
+
+See what a sync would do. `sync` is a dry run unless you pass `--apply`:
+
+```bash
+../syncctl --config cfg.json --db state.db sync --mapping 1
+```
+
+```
+Dry run: nothing was changed. This is what would happen.
+1 file to copy, 0 files to delete, 0 directories to create, 14 B, in 0s
+```
+
+Do it. `--apply` prompts first unless you add `--yes`:
+
+```bash
+../syncctl --config cfg.json --db state.db sync --mapping 1 --apply
+```
+
+Then look at what happened, and open the same state in the browser:
+
+```bash
+../syncctl --config cfg.json --db state.db journal --mapping 1
+```
+
+```bash
+../syncctl --config cfg.json --db state.db ui
+```
+
+Delete `demo/` when you are done; nothing outside it was touched.
+
+## Connecting to a share
+
+Replace the host and user with your own — `192.168.1.10` and `youruser` are
+placeholders, not defaults.
+
+```bash
+./syncctl connections add --name nas --host 192.168.1.10 --user youruser
+```
+
+The password is asked for interactively. For scripts, set `SMB_PASS` or pipe it
+with `--password-stdin`; it is never accepted as a command-line argument, where
+it would land in shell history and the process table.
+
+```bash
+./syncctl shares list --connection nas
+```
+
+```bash
+./syncctl mappings add --name video --local /mnt/m/Video --connection nas --share Video
+```
+
+```bash
+./syncctl doctor
+```
+
+`doctor` reports the platform, the config and database in use, and whether each
+mapping's endpoints are reachable — the first thing to run when something is
+behaving oddly.
+
+Local-to-local needs no connection at all, which is how you compare a USB disk
+against an internal drive:
+
+```bash
+./syncctl mappings add --name usb --local /mnt/m --remote-local /mnt/d
+```
+
+## Comparing
+
+```bash
+./syncctl diff --mapping 1
 ```
 
 Scanning costs one round trip per directory, so scope to the folder you care
-about rather than scanning a whole share:
+about rather than walking a whole share:
 
-```
-syncctl diff --mapping 1 --path "Movies/Action"
+```bash
+./syncctl diff --mapping 1 --path "Movies/Action"
 ```
 
-On the reference server a whole 19,434-directory share takes 30s; a 324-directory
-folder inside it takes 0.7s.
+On the reference server a whole 19,434-directory share takes 30s; a
+324-directory folder inside it takes 0.7s. `--path` works on `scan`, `diff`,
+`plan` and `sync`.
+
+Add `--check` to make `diff` exit 3 when anything differs, for scripts.
 
 ### Baselines
 
@@ -59,76 +212,105 @@ Without a baseline, a file on only one side is ambiguous: it could be an
 addition, or a deletion from the other side. The app refuses to guess and treats
 it as an addition. Once both sides are aligned, record that:
 
-```
-syncctl baseline adopt --mapping 1
+```bash
+./syncctl baseline adopt --mapping 1
 ```
 
-Only paths identical on both sides are adopted; anything differing stays visible
-as a conflict. After that, deletions are detected and reported directionally.
-Propagating them is opt-in per mapping (`--propagate-deletes`), and deletions
+It explains itself and asks before recording; add `--yes` in a script. Only
+paths identical on both sides are adopted, and the rest is reported:
+
+```
+Adopted 2 paths as in sync.
+1 path exists on both sides but differs; not adopted, so it stays visible as a conflict.
+1 path exists on only one side; not adopted, so it remains an addition to copy.
+```
+
+After that, deletions are detected and reported directionally. Propagating them
+is opt-in per mapping (`--propagate-deletes` when you create it), and deletions
 are never permanent.
 
-```
-syncctl plan --mapping 1
-syncctl conflicts set --mapping 1 --path "Movies/a.mkv" --resolution prefer_local
+```bash
+./syncctl plan --mapping 1
 ```
 
-### Syncing
+A plan shows what it refused to decide rather than quietly leaving it out:
+
+```
+2 paths need a decision and are not in the plan:
+  Movies/party.mkv  (differs on both sides, and was never recorded as in sync,
+                     so there is nothing to say which side changed)
+```
+
+Decide one:
+
+```bash
+./syncctl conflicts set --mapping 1 --path "Movies/party.mkv" --resolution prefer_local
+```
+
+A resolution applies only while both sides stay as they were when you decided.
+Any change re-opens the conflict, so last week's answer can never silently
+overwrite this week's edit.
+
+## Syncing
 
 `sync` is a dry run unless you pass `--apply`, and `--apply` prompts before
 touching anything unless you also pass `--yes`.
 
-```
-syncctl sync --mapping 1 --path "Movies/Action"
-```
-
-```
-syncctl sync --mapping 1 --apply
+```bash
+./syncctl sync --mapping 1 --path "Movies/Action"
 ```
 
-Narrow it to particular files with `--only` (repeatable) or `--only-from`, which
-reads one path per line and takes `-` for stdin:
-
+```bash
+./syncctl sync --mapping 1 --apply
 ```
-syncctl sync --mapping 1 --apply --only "Movies/a.mkv" --only "Movies/b.mkv"
+
+Narrow it to particular files with `--only` (repeatable), or `--only-from`,
+which reads one path per line and takes `-` for stdin:
+
+```bash
+./syncctl sync --mapping 1 --apply --only "Movies/a.mkv" --only "Movies/b.mkv"
 ```
 
 A selection is checked against the plan that is actually about to run. If a path
 no longer needs anything, or the plan now proposes something different from what
 you were shown, it is skipped and reported rather than acted on.
 
+Two options worth knowing: `--verify` re-reads and hashes every file after
+copying, and `--renames` detects moved files instead of re-copying them, always
+asking first.
+
+### Undo and recovery
+
 Nothing is ever unlinked. A replaced file's previous content and any deleted
 file go to `.sync-trash/<job-id>/` on the side they came from, and stay there
 until you remove them.
 
-```
-syncctl journal --mapping 1
-syncctl undo --id 42
-```
-
-If a run is interrupted, the next one reconciles it automatically; `syncctl
-recover --mapping 1` does it on demand. A path recovery cannot settle safely is
-quarantined and reported rather than guessed at.
-
-Optional: `--verify` re-reads and hashes every file after copying, and
-`--renames` detects moved files instead of re-copying them (always asking first).
-
-A resolution applies only while both sides stay as they were when you decided.
-Any change re-opens the conflict, so last week's answer can never silently
-overwrite this week's edit.
-
-Local-to-local works too, for comparing a USB disk against an internal drive:
-
-```
-syncctl mappings add --local /mnt/m --remote-local /mnt/d
+```bash
+./syncctl journal --mapping 1
 ```
 
-Passwords are never accepted as command-line arguments. Use `SMB_PASS`,
-`--password-stdin`, or the interactive prompt. The UI asks in the page and keeps
-the answer in memory for as long as the server runs. Nothing writes a password
-to the config file, and the OS keyring is still to come.
+```bash
+./syncctl undo --id 42
+```
 
-### The UI
+If a run is interrupted, the next one reconciles it automatically; `recover`
+does it on demand. A path recovery cannot settle safely is quarantined and
+reported rather than guessed at.
+
+```bash
+./syncctl recover --mapping 1
+```
+
+### Output formats
+
+Every command takes `--output json` or `--output ndjson`. NDJSON streams
+progress events as they happen, which is what to parse from a script:
+
+```bash
+./syncctl --output ndjson sync --mapping 1 --apply --yes
+```
+
+## The UI
 
 ```
 syncctl ui
@@ -181,19 +363,35 @@ Output is `--output human` (default), `json`, or `ndjson`.
 
 ## Tests
 
-```
+```bash
 go test ./...
 ```
 
-Unit tests need no network: the scanner is written against an interface, so the
-same code path that walks an SMB share is exercised against an in-memory tree.
+Nothing there needs a network. The scanner is written against an interface, so
+the same code path that walks an SMB share is exercised against an in-memory
+tree, and the whole HTTP surface is tested over two local folders.
+
+CI runs this with the race detector, which is worth doing locally before a
+change to the job manager, the event stream or the scanner:
+
+```bash
+go test -race ./...
+```
 
 Live tests against a real server run only when a `.env` exists at the repo root
 with `smb_share`, `smb_user`, and `smb_pass`. That file is test-only
 configuration, is gitignored, and is never read by the application at runtime.
+Without it those tests skip, which is why CI stays hermetic.
 
-```
+```bash
 go test ./test/integration/ -v
+```
+
+The share-scanning benchmarks hammer a real server for several minutes, so they
+are behind an environment variable rather than running as part of the suite:
+
+```bash
+BENCH=1 go test ./test/integration/ -run Benchmark -v
 ```
 
 ## Design notes

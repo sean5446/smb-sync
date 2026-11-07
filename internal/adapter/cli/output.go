@@ -241,7 +241,9 @@ func printPlanHuman(w io.Writer, p *core.Plan, res *diff.Result) {
 		plural(s.DeleteLocal+s.DeleteRemote, "deletion", "deletions"))
 
 	if s.Blocked > 0 {
-		fmt.Fprintf(w, "\n%s a decision and not in the plan:\n", plural(s.Blocked, "path needs", "paths need"))
+		fmt.Fprintf(w, "\n%s a decision and %s in the plan:\n",
+			plural(s.Blocked, "path needs", "paths need"),
+			pick(s.Blocked, "is not", "are not"))
 		shown := 0
 		for _, a := range p.Actions {
 			if a.Status != core.ActionBlocked {
@@ -296,7 +298,7 @@ func printSummary(w io.Writer, res *diff.Result) {
 		}
 	}
 
-	fmt.Fprintf(w, "\n%d differences", s.Total-s.Same)
+	fmt.Fprintf(w, "\n%s", plural(s.Total-s.Same, "difference", "differences"))
 	if len(parts) > 0 {
 		fmt.Fprintf(w, ": %s", strings.Join(parts, ", "))
 	}
@@ -356,14 +358,19 @@ func printApplyHuman(w io.Writer, res *app.SyncResult) {
 	if rep == nil {
 		return
 	}
+	// A dry run reports in the conditional. Saying "1 file copied" directly
+	// under "nothing was changed" is a contradiction the reader has to resolve
+	// every time, and the counts are the part people skim.
+	verb := []string{"copied", "deleted", "created"}
 	if rep.DryRun {
-		fmt.Fprintln(w, "Dry run: nothing was changed.")
+		fmt.Fprintln(w, "Dry run: nothing was changed. This is what would happen.")
+		verb = []string{"to copy", "to delete", "to create"}
 	}
 
-	fmt.Fprintf(w, "%s copied, %s deleted, %s created",
-		plural(rep.Copied, "file", "files"),
-		plural(rep.Deleted, "file", "files"),
-		plural(rep.Created, "directory", "directories"))
+	fmt.Fprintf(w, "%s %s, %s %s, %s %s",
+		plural(rep.Copied, "file", "files"), verb[0],
+		plural(rep.Deleted, "file", "files"), verb[1],
+		plural(rep.Created, "directory", "directories"), verb[2])
 	if rep.Bytes > 0 {
 		secs := rep.Duration.Seconds()
 		rate := ""

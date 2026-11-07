@@ -527,14 +527,19 @@ func cmdBaselineAdopt(ctx context.Context, e *env, fs *flag.FlagSet, args []stri
 	if e.g.format != FormatHuman {
 		return failIf(writeJSON(os.Stdout, res))
 	}
-	fmt.Printf("Adopted %d paths as in sync.\n", res.Adopted)
+	fmt.Printf("Adopted %s as in sync.\n", plural(res.Adopted, "path", "paths"))
 	if res.Differing > 0 {
-		fmt.Printf("%s on both sides but differ; not adopted, so they stay visible as conflicts.\n",
-			plural(res.Differing, "path exists", "paths exist"))
+		fmt.Printf("%s on both sides but %s; not adopted, so %s visible as %s.\n",
+			plural(res.Differing, "path exists", "paths exist"),
+			pick(res.Differing, "differs", "differ"),
+			pick(res.Differing, "it stays", "they stay"),
+			pick(res.Differing, "a conflict", "conflicts"))
 	}
 	if res.OneSided > 0 {
-		fmt.Printf("%s on only one side; not adopted, so they remain additions to copy.\n",
-			plural(res.OneSided, "path exists", "paths exist"))
+		fmt.Printf("%s on only one side; not adopted, so %s %s to copy.\n",
+			plural(res.OneSided, "path exists", "paths exist"),
+			pick(res.OneSided, "it remains an", "they remain"),
+			pick(res.OneSided, "addition", "additions"))
 	}
 	return ExitOK
 }

@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The live SMB tests and the benchmarks are both opt-in: the first needs a
+  # .env that is never committed, the second needs BENCH=1. Neither is set
+  # here, so CI runs the hermetic suite and nothing reaches a network.
+  CGO_ENABLED: "0"
+
+jobs:
+  test:
+    name: Vet and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt'd:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        # The race detector needs cgo, and it is worth it here: the job
+        # manager, the event stream and the scanner are all concurrent, and a
+        # data race in any of them would be invisible in a plain run.
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
+
+      - name: Confirm the module has an entrypoint
+        # A gitignore pattern once swallowed cmd/syncctl/, so the repository
+        # had every package except the one that builds. Everything still
+        # passed, because the file was on disk and only missing from git.
+        run: test -f cmd/syncctl/main.go
+
+  build:
+    name: ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+            ext: .exe
+          - goos: darwin
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        # Pure Go with no cgo, so every target cross-compiles from this one
+        # runner. -trimpath keeps build paths out of the binary; -s -w drops
+        # the symbol table and DWARF, which this does not ship anyway.
+        run: |
+          out="syncctl-${GOOS}-${GOARCH}${{ matrix.ext }}"
+          go build -trimpath -ldflags="-s -w" -o "dist/$out" ./cmd/syncctl
+          ls -l "dist/$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syncctl-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+          if-no-files-found: error
