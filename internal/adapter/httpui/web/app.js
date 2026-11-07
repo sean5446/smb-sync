@@ -255,14 +255,56 @@ const count = (obj, ...names) => names.reduce((n, k) => n + (obj[k] || 0), 0);
 const isActionable = (r) =>
   r.action && r.action !== 'none' && r.action !== 'conflict' && !r.absorbed_by;
 
+// walkthrough is the first-run path. It is derived from the state on every
+// render — step one checks itself off the moment a connection exists — so
+// arriving mid-way (a connection already added, no mapping yet) shows the
+// right starting point without any saved "which step are you on".
+function walkthrough() {
+  const connDone = state.connections.length > 0;
+  const step = (n, done) =>
+    el('span', { class: `step-num${done ? ' done' : ''}`, text: done ? '✓' : String(n) });
+
+  const connStep = el('div', { class: `wstep${connDone ? ' done' : ''}` },
+    step(1, connDone),
+    el('div', { class: 'wstep-body' },
+      el('strong', { text: 'Connect to a share' }),
+      el('div', { class: 'note', text: connDone
+        ? 'You have a connection. More can be added any time under Connections on the left.'
+        : 'Skip this step if both folders are on this computer.' }),
+      connDone ? null : el('div', { class: 'row' },
+        el('button', { class: 'primary', text: 'Add a connection',
+          onclick: () => connectionSheet(null) }))));
+
+  const mappingStep = el('div', { class: 'wstep' },
+    step(2, false),
+    el('div', { class: 'wstep-body' },
+      el('strong', { text: 'Add a mapping' }),
+      el('div', { class: 'note', text:
+        'Choose a folder here and a share — or another local folder — to keep it in step with.' }),
+      el('div', { class: 'row' },
+        el('button', { class: 'primary', text: 'Add a mapping',
+          onclick: () => mappingSheet(null) }))));
+
+  const compareStep = el('div', { class: 'wstep' },
+    step(3, false),
+    el('div', { class: 'wstep-body' },
+      el('strong', { text: 'Compare' }),
+      el('div', { class: 'note', text:
+        'Runs automatically as soon as the mapping exists. Nothing else to press.' })));
+
+  return el('div', { class: 'card walkthrough' },
+    el('h3', { text: 'Get started' }),
+    el('p', { class: 'note', text:
+      'A mapping is a pair of folders to keep in step: one here, one on a share or another drive. ' +
+      'Three steps, and the last one runs itself.' }),
+    el('div', { class: 'walk' }, connStep, mappingStep, compareStep));
+}
+
 function renderDetail() {
   const m = currentMapping();
   const d = $('#detail');
   if (!m) {
-    put(d, el('div', { class: 'empty' },
-      el('p', { text: 'No mapping yet.' }),
-      el('p', { class: 'note', text: 'A mapping is a pair of folders to keep in step: one here, one on a share or another drive.' }),
-      el('button', { class: 'primary', text: 'Add a mapping', onclick: () => mappingSheet(null) })));
+    put(d, walkthrough());
     return;
   }
 
@@ -948,10 +990,21 @@ function mappingSheet(existing) {
             enabled: true,
           };
           try {
-            if (m) await api.put(`/api/mappings/${m.id}`, body);
-            else await api.post('/api/mappings', body);
-            closeSheet();
-            refresh();
+            if (m) {
+              await api.put(`/api/mappings/${m.id}`, body);
+              closeSheet();
+              refresh();
+            } else {
+              // The just-created mapping is selected, and the first Compare
+              // runs itself: the walkthrough's third step is the one that runs
+              // itself, and a fresh mapping's first act should be to show what
+              // is different, not to wait for a button press.
+              const saved = await api.post('/api/mappings', body);
+              selected = saved.id;
+              closeSheet();
+              await refresh();
+              run('diff');
+            }
           } catch (err) { toast(err.message); }
         },
       }),
