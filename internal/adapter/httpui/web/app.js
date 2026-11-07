@@ -166,6 +166,17 @@ let live = null;          // latest progress event
 let comparison = null;    // last comparison for the selected mapping
 let picked = new Set();   // match keys ticked for the next apply
 let outcome = null;       // last finished non-diff job, for its report
+let startingFor = null;   // mapping asked to run, whose job id has not come back
+let startingKind = '';    // what that run is, so the page can name it
+
+// busyNow is true from the moment a run is asked for, not from the moment the
+// server answers with a job id. On a share that round trip is not instant, and
+// a page that leaves its buttons live in between invites a second run that the
+// per-mapping lock can only refuse.
+function busyNow() {
+  const m = currentMapping();
+  return !!(m && (m.active_job || startingFor === m.id));
+}
 
 async function refresh() {
   state = await api.get('/api/state');
@@ -230,7 +241,10 @@ function renderSidebar() {
 // someone opens this to answer, and the old layout made them infer it from a
 // row of identically-weighted buttons.
 function headline(m) {
-  if (m.active_job) return { text: 'Working…', cls: '' };
+  // The same words either side of the job id arriving: the live card below
+  // carries the specific verb, and the headline should not flicker through a
+  // second vocabulary on its way there.
+  if (m.active_job || startingFor === m.id) return { text: 'Working…', cls: '' };
   if (!comparison) return { text: 'Not compared yet.', cls: 'dim' };
 
   // Count what still needs deciding from the rows, not from the status
@@ -318,7 +332,7 @@ function renderDetail() {
   }
 
   const h = headline(m);
-  const busy = !!m.active_job;
+  const busy = busyNow();
 
   put(d,
     el('div', { class: 'head' },
@@ -413,18 +427,47 @@ async function run(kind, extra = {}) {
   };
   if (kind === 'diff') comparison = null;
   outcome = null;
-  // Redraw at once so the table and bar of the run just started disappear
-  // immediately, not when the request returns. renderOut only: a full
-  // renderDetail would rebuild the advanced panel and discard a subpath the
-  // user typed but has not blurred yet.
+  startingFor = m.id;
+  startingKind = kind;
+  // Redraw at once, so the table and bar of the run just started disappear
+  // now rather than when the request returns, and so the headline, the
+  // buttons and the live card report the run before the server has answered.
+  // renderOut and renderActivity only: a full renderDetail would rebuild the
+  // advanced panel and discard a subpath the user typed but has not blurred.
   renderOut();
+  renderActivity();
   try {
     const job = await api.post(`/api/run/${kind}`, body);
     await refresh();
     attach(job.id);
   } catch (err) {
     handle(err, () => run(kind, extra));
+  } finally {
+    startingFor = null;
+    startingKind = '';
+    renderActivity();
   }
+}
+
+// renderActivity repaints only what reports whether something is running: the
+// headline, the buttons that must not start a second run, and the live card.
+// It is the partial counterpart to renderDetail, for the same reason run()
+// avoids renderDetail — an unblurred subpath must survive.
+function renderActivity() {
+  const m = currentMapping();
+  if (!m) return;
+  const busy = busyNow();
+  for (const b of document.querySelectorAll('#detail .head button, #advanced button')) {
+    b.disabled = busy;
+  }
+  const h = document.querySelector('#detail .headline');
+  if (h) {
+    const t = headline(m);
+    h.textContent = t.text;
+    h.className = `headline ${t.cls}`;
+  }
+  renderLive();
+  renderBar();
 }
 
 async function adoptBaseline() {
@@ -501,7 +544,15 @@ async function onJobState(jobId) {
 function renderLive() {
   const host = document.getElementById('live');
   if (!host) return;
-  if (!streamJob) { put(host); return; }
+  if (!streamJob) {
+    // Between asking for a run and the job id coming back there is no stream
+    // to show. Say that a run is starting rather than leaving a blank gap: on
+    // a share the gap is long enough to read as a button that did nothing.
+    put(host, startingFor !== selected ? null
+      : el('div', { class: 'card live' },
+          el('strong', { text: STARTING[startingKind] || 'Working…' })));
+    return;
+  }
 
   const e = live || {};
   const counts = [];
@@ -518,6 +569,13 @@ function renderLive() {
     el('div', { class: 'progress' }, el('span', { class: 'path', text: e.relpath || '' })),
     e.message ? el('div', { class: 'note', text: e.message }) : null));
 }
+
+// STARTING names a run between the click and the job's first progress event.
+// PHASE below names it after that, from what the job itself reports.
+const STARTING = {
+  diff: 'comparing…', scan: 'counting…', sync: 'working…',
+  recover: 'finishing the interrupted run…', adopt: 'recording both sides…',
+};
 
 const PHASE = {
   connect: 'connecting', enum: 'listing shares', scan: 'looking at both sides',
@@ -638,16 +696,20 @@ function renderBar() {
     el('span', {}, `${parts.join(', ')}`,
       n.bytesToCopy ? el('span', { class: 'dim', text: ` · ${bytes(n.bytesToCopy)}` }) : null),
     el('div', { class: 'row' },
-      el('button', { text: 'Preview', title: 'show exactly what would happen, changing nothing',
+      // A sync leaves the comparison on screen, so without this the bar stays
+      // live while the sync it started is running.
+      el('button', { text: 'Preview', disabled: busyNow(),
+        title: 'show exactly what would happen, changing nothing',
         onclick: () => applyPicked(false) }),
-      el('button', { class: 'primary', text: `Apply ${plural(chosen.length, 'change', 'changes')}`,
+      el('button', { class: 'primary', disabled: busyNow(),
+        text: `Apply ${plural(chosen.length, 'change', 'changes')}`,
         onclick: () => applyPicked(true) }))));
 }
 
 function applyPicked(apply) {
   // A Compare in flight has cleared the table already; a handler that outruns
   // the render must not throw on what is no longer there.
-  if (!comparison) return;
+  if (!comparison || busyNow()) return;
   // The action each row was showing travels with it. If the file changed in
   // the meantime and the plan now proposes something else, the server reports
   // that row and refuses it rather than doing something unasked.
@@ -771,12 +833,52 @@ function recoveryCard(rep) {
 
 /* ----------------------------------------------------------------- sheets */
 
-function openSheet(...nodes) {
-  const sheet = $('#sheet');
-  put(sheet, ...nodes);
+// Sheets can stack, but only where one is deliberately opened on top of
+// another. openSheet starts a fresh stack, so a sheet raised by something the
+// user did not ask for — an approval that arrives while a picker is open, or
+// the same approval announced twice — replaces what is there instead of
+// burying it behind a close the user then has to press twice.
+const sheetStack = [];
+
+function show(nodes) {
+  put($('#sheet'), ...nodes);
   $('#modal').classList.remove('hidden');
 }
-function closeSheet() { $('#modal').classList.add('hidden'); put($('#sheet')); }
+
+function openSheet(...nodes) {
+  sheetStack.length = 0;
+  show(nodes);
+}
+
+// openSubSheet opens one step of a sheet the user is already in: the folder
+// picker from the mapping form, the password prompt from the picker. Replacing
+// the sheet underneath would destroy it, so choosing a folder used to write the
+// path into a field no longer on the page and drop the user back to the mapping
+// list with everything they had typed gone. The nodes are kept rather than
+// re-rendered, so the form comes back exactly as it was left.
+function openSubSheet(...nodes) {
+  if (!$('#modal').classList.contains('hidden')) sheetStack.push([...$('#sheet').childNodes]);
+  show(nodes);
+}
+
+// closeSheet backs out one level: Escape and the backdrop close the picker and
+// leave the form, and only the last level hides the modal.
+function closeSheet() {
+  const sheet = $('#sheet');
+  const under = sheetStack.pop();
+  if (under) { put(sheet, ...under); return; }
+  $('#modal').classList.add('hidden');
+  put(sheet);
+}
+
+// setField fills a field on the user's behalf. Assigning .value fires no
+// input event, and the mapping form's Save button is enabled by one, so a
+// path chosen in the picker would otherwise leave Save greyed out with
+// nothing on screen to say why.
+function setField(input, value) {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 function field(label, input) {
   return el('label', { class: 'field' }, el('span', { text: label }), input);
@@ -800,7 +902,7 @@ function askPassword(connection) {
   return new Promise((resolve) => {
     const input = el('input', { type: 'password', autofocus: true });
     const done = (v) => { closeSheet(); resolve(v); };
-    openSheet(
+    openSubSheet(
       el('h3', { text: `Password for ${connection}` }),
       el('p', { class: 'note', text:
         'Held in memory for as long as this server runs. It is never written to the config file.' }),
@@ -1070,10 +1172,10 @@ async function browseLocal(target) {
       put(list, ...items);
     } catch (err) { put(list, el('div', { class: 'bad', text: err.message })); }
   };
-  openSheet(el('h3', { text: 'Choose a folder' }), here, list,
+  openSubSheet(el('h3', { text: 'Choose a folder' }), here, list,
     el('div', { class: 'row actions' },
       el('button', { class: 'primary', text: 'Use this folder',
-        onclick: () => { target.value = path; closeSheet(); } }),
+        onclick: () => { setField(target, path); closeSheet(); } }),
       el('button', { text: 'Cancel', onclick: closeSheet })));
   load(path);
 }
@@ -1108,16 +1210,17 @@ async function browseSMB(connection, shareField, subpathField) {
         const pw = await askPassword(err.connection);
         if (pw !== null) {
           await api.post(`/api/connections/${encodeURIComponent(err.connection)}/password`, { password: pw });
+          closeSheet();
           browseSMB(connection, shareField, subpathField);
         }
       }
     }
   };
 
-  openSheet(el('h3', { text: 'Choose a share and folder' }), here, list,
+  openSubSheet(el('h3', { text: 'Choose a share and folder' }), here, list,
     el('div', { class: 'row actions' },
       el('button', { class: 'primary', text: 'Use this',
-        onclick: () => { shareField.value = share; subpathField.value = rel; closeSheet(); } }),
+        onclick: () => { setField(shareField, share); setField(subpathField, rel); closeSheet(); } }),
       el('button', { text: 'Cancel', onclick: closeSheet })));
   load();
 }
