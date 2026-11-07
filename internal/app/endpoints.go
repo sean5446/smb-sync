@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sean5446/smb-sync/internal/core"
 	"github.com/sean5446/smb-sync/internal/platform"
@@ -17,6 +18,12 @@ import (
 // a mapping made in the UI would silently lose the protection that stops it
 // diffing against whatever took a disconnected drive's mount point.
 func LocalEndpoint(root string) (core.Endpoint, error) {
+	// An empty path would resolve to the process's working directory and stat
+	// fine as a directory, silently pointing a mapping at wherever syncctl was
+	// started. With delete propagation on, that deletes files nobody pointed at.
+	if strings.TrimSpace(root) == "" {
+		return core.Endpoint{}, fmt.Errorf("no local folder given")
+	}
 	abs, err := filepath.Abs(os.ExpandEnv(root))
 	if err != nil {
 		return core.Endpoint{}, err

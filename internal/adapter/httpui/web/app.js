@@ -183,12 +183,18 @@ async function refresh() {
 
 const currentMapping = () => state.mappings.find((m) => m.id === selected) || null;
 
-function selectMapping(id) {
-  if (selected === id) return;
+// Per-mapping view state. Anything that changes `selected` must clear these,
+// or the new mapping renders with the previous one's results.
+function resetMappingView(id) {
   selected = id;
   comparison = null;
   picked = new Set();
   outcome = null;
+}
+
+function selectMapping(id) {
+  if (selected === id) return;
+  resetMappingView(id);
   renderSidebar();
   renderDetail();
 }
@@ -255,10 +261,11 @@ const count = (obj, ...names) => names.reduce((n, k) => n + (obj[k] || 0), 0);
 const isActionable = (r) =>
   r.action && r.action !== 'none' && r.action !== 'conflict' && !r.absorbed_by;
 
-// walkthrough is the first-run path. It is derived from the state on every
-// render — step one checks itself off the moment a connection exists — so
-// arriving mid-way (a connection already added, no mapping yet) shows the
-// right starting point without any saved "which step are you on".
+// walkthrough is the first-run path. It renders only while no mapping exists,
+// so steps two and three are always open — there is nothing to add or compare
+// yet; step one checks itself off from the state on every render (a connection
+// already added, no mapping yet), which is what makes arriving mid-way start
+// at the right point without any saved "which step are you on".
 function walkthrough() {
   const connDone = state.connections.length > 0;
   const step = (n, done) =>
@@ -271,8 +278,10 @@ function walkthrough() {
       el('div', { class: 'note', text: connDone
         ? 'You have a connection. More can be added any time under Connections on the left.'
         : 'Skip this step if both folders are on this computer.' }),
+      // Plain button, not primary: this step is skippable, and the required
+      // "Add a mapping" below carries the visual weight.
       connDone ? null : el('div', { class: 'row' },
-        el('button', { class: 'primary', text: 'Add a connection',
+        el('button', { text: 'Add a connection',
           onclick: () => connectionSheet(null) }))));
 
   const mappingStep = el('div', { class: 'wstep' },
@@ -404,6 +413,11 @@ async function run(kind, extra = {}) {
   };
   if (kind === 'diff') comparison = null;
   outcome = null;
+  // Redraw at once so the table and bar of the run just started disappear
+  // immediately, not when the request returns. renderOut only: a full
+  // renderDetail would rebuild the advanced panel and discard a subpath the
+  // user typed but has not blurred yet.
+  renderOut();
   try {
     const job = await api.post(`/api/run/${kind}`, body);
     await refresh();
@@ -631,6 +645,9 @@ function renderBar() {
 }
 
 function applyPicked(apply) {
+  // A Compare in flight has cleared the table already; a handler that outruns
+  // the render must not throw on what is no longer there.
+  if (!comparison) return;
   // The action each row was showing travels with it. If the file changed in
   // the meantime and the plan now proposes something else, the server reports
   // that row and refuses it rather than doing something unasked.
@@ -952,10 +969,24 @@ function mappingSheet(existing) {
     el('div', { class: 'row' }, remoteRoot,
       el('button', { text: 'Browse…', onclick: () => browseLocal(remoteRoot) }))));
 
+  const save = el('button', { class: 'primary', text: 'Save' });
+  // Save is disabled until the server would accept the form, so a blank field
+  // says "fill this in" instead of round-tripping to a 400. The check mirrors
+  // buildMapping: local_root always; remote_root for a local far side;
+  // connection and share for an SMB one.
+  const syncSave = () => {
+    save.disabled = !localRoot.value.trim() || (kind.value === 'local'
+      ? !remoteRoot.value.trim()
+      : !conn.value || !share.value.trim());
+  };
+
   const sync = () => {
     smbBlock.classList.toggle('hidden', kind.value !== 'smb');
     localBlock.classList.toggle('hidden', kind.value !== 'local');
+    syncSave();
   };
+  for (const n of [localRoot, remoteRoot, share]) n.addEventListener('input', syncSave);
+  conn.addEventListener('change', syncSave);
   kind.addEventListener('change', sync);
   sync();
 
@@ -972,43 +1003,42 @@ function mappingSheet(existing) {
       'propagate deletions — a file deleted on one side is deleted on the other'),
     el('label', { class: 'check' }, symlinks, 'follow symlinks'),
     el('div', { class: 'row actions' },
-      el('button', {
-        class: 'primary', text: 'Save',
-        onclick: async () => {
-          const body = {
-            name: name.value.trim(),
-            local_root: localRoot.value.trim(),
-            remote_kind: kind.value,
-            remote_root: remoteRoot.value.trim(),
-            connection: conn.value || '',
-            share: share.value.trim(),
-            subpath: subpath.value.trim(),
-            case_policy: casePolicy.value,
-            excludes: excludes.value.split(',').map((s) => s.trim()).filter(Boolean),
-            propagate_deletes: propagate.checked,
-            follow_symlinks: symlinks.checked,
-            enabled: true,
-          };
-          try {
-            if (m) {
-              await api.put(`/api/mappings/${m.id}`, body);
-              closeSheet();
-              refresh();
-            } else {
-              // The just-created mapping is selected, and the first Compare
-              // runs itself: the walkthrough's third step is the one that runs
-              // itself, and a fresh mapping's first act should be to show what
-              // is different, not to wait for a button press.
-              const saved = await api.post('/api/mappings', body);
-              selected = saved.id;
-              closeSheet();
-              await refresh();
-              run('diff');
-            }
-          } catch (err) { toast(err.message); }
-        },
-      }),
+      save,
       el('button', { text: 'Cancel', onclick: closeSheet })));
+
+  save.addEventListener('click', async () => {
+    const body = {
+      name: name.value.trim(),
+      local_root: localRoot.value.trim(),
+      remote_kind: kind.value,
+      remote_root: remoteRoot.value.trim(),
+      connection: conn.value || '',
+      share: share.value.trim(),
+      subpath: subpath.value.trim(),
+      case_policy: casePolicy.value,
+      excludes: excludes.value.split(',').map((s) => s.trim()).filter(Boolean),
+      propagate_deletes: propagate.checked,
+      follow_symlinks: symlinks.checked,
+      enabled: true,
+    };
+    try {
+      if (m) {
+        await api.put(`/api/mappings/${m.id}`, body);
+        closeSheet();
+        refresh();
+      } else {
+        // The just-created mapping is selected, and the first Compare
+        // runs itself: the walkthrough's third step is the one that runs
+        // itself, and a fresh mapping's first act should be to show what
+        // is different, not to wait for a button press.
+        const saved = await api.post('/api/mappings', body);
+        resetMappingView(saved.id);
+        closeSheet();
+        await refresh();
+        run('diff');
+      }
+    } catch (err) { toast(err.message); }
+  });
 }
 
 async function removeMapping(id) {

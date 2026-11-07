@@ -362,6 +362,34 @@ func TestMappingCreatedOverHTTPGetsItsVolumeBinding(t *testing.T) {
 	}
 }
 
+// A blank folder field used to resolve to wherever syncctl was started, and a
+// mapping aimed there with delete propagation on deletes files nobody pointed at.
+func TestMappingCreateRejectsEmptyRoots(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+
+	res, _ := f.do("POST", "/api/mappings", map[string]any{
+		"local_root": "", "remote_kind": "local", "remote_root": f.localB,
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("got %d for an empty local_root, want 400", res.StatusCode)
+	}
+
+	res, _ = f.do("POST", "/api/mappings", map[string]any{
+		"local_root": f.localA, "remote_kind": "local", "remote_root": "",
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("got %d for an empty remote_root, want 400", res.StatusCode)
+	}
+
+	// The refusals must not have created anything.
+	var st stateView
+	f.json("GET", "/api/state", nil, &st)
+	if len(st.Mappings) != 1 {
+		t.Errorf("got %d mappings after refused creates, want the original 1", len(st.Mappings))
+	}
+}
+
 func TestRejectsUnknownFieldsRatherThanIgnoringThem(t *testing.T) {
 	f := newFixture(t)
 	f.login()

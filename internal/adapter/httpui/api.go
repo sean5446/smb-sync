@@ -251,6 +251,9 @@ type mappingInput struct {
 }
 
 func (s *Server) buildMapping(in mappingInput) (core.Mapping, error) {
+	if strings.TrimSpace(in.LocalRoot) == "" {
+		return core.Mapping{}, errBadRequest("local_root is required")
+	}
 	localEP, err := app.LocalEndpoint(in.LocalRoot)
 	if err != nil {
 		return core.Mapping{}, err
@@ -259,6 +262,9 @@ func (s *Server) buildMapping(in mappingInput) (core.Mapping, error) {
 	var remoteEP core.Endpoint
 	switch in.RemoteKind {
 	case "local":
+		if strings.TrimSpace(in.RemoteRoot) == "" {
+			return core.Mapping{}, errBadRequest("remote_root is required for a local far side")
+		}
 		remoteEP, err = app.LocalEndpoint(in.RemoteRoot)
 		if err != nil {
 			return core.Mapping{}, err
