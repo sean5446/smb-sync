@@ -108,8 +108,13 @@ button.icon { padding: 8px 12px; font-size: 15px; line-height: 1; }
 .act { display: inline-flex; gap: 6px; align-items: baseline; white-space: nowrap; }
 .act .glyph { color: var(--accent); font-weight: 700; }
 th.tick, td.tick { width: 22px; padding-right: 6px; }
-tr.off { opacity: .4; }
-tr.off td.path { text-decoration: line-through; }
+/* A row that is in. Nothing starts selected, so the table has to mark what has
+   been chosen rather than strike out what has not: a thousand struck-through
+   rows read as a list that has been cancelled. The bar on the tick cell is
+   what separates a selected row from one the pointer is merely over, since
+   both carry the same tint. */
+tr.on > td { background: var(--panel-2); }
+tr.on > td.tick { box-shadow: inset 2px 0 0 var(--accent); }
 .decide { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .decide .row { gap: 10px; }
 tbody tr:hover { background: var(--panel-2); }
@@ -174,3 +179,24 @@ td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
 .browser { border: 1px solid var(--line); border-radius: 6px; max-height: 240px; overflow-y: auto; }
 .browser div { padding: 4px 8px; cursor: pointer; font: 12px var(--mono); }
 .browser div:hover { background: var(--panel-2); }
+
+/* The controls above the comparison table: narrow it, and say how much of it
+   is selected. .hint carries the one thing about the table that is not
+   discoverable by looking at it. */
+.rowtools { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+.rowtools input[type="search"] { width: 240px; }
+.tally { color: var(--fg); font-size: 12px; }
+.hint { color: var(--dim); font-size: 11px; margin-left: auto; }
+
+/* A heading you can order by. The button holds the label so the column is
+   reachable from the keyboard, and it has to shed the button chrome to still
+   read as a table heading. */
+th.sortable { padding: 0; }
+th.sortable .sortbtn {
+  background: none; border: 0; border-radius: 0; cursor: pointer;
+  font: inherit; font-weight: 600; color: var(--dim);
+  padding: 4px 4px 4px 0;
+}
+th.sortable .sortbtn:hover { color: var(--fg); }
+th.sorted .sortbtn { color: var(--fg); }
+th .arrow { font-size: 9px; color: var(--dim); }

@@ -108,6 +108,10 @@ function ms(n) {
 }
 function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
+// num groups a count's digits. A comparison can run to five figures, and
+// "1,031 selected" is read at a glance where "1031" has to be counted.
+const num = (n) => n.toLocaleString();
+
 // tail shortens a long path for a cramped place, keeping the end, which is the
 // part that identifies it.
 function tail(p, max = 34) {
@@ -166,6 +170,14 @@ let live = null;          // latest progress event
 let comparison = null;    // last comparison for the selected mapping
 let picked = new Set();   // match keys ticked for the next apply
 let outcome = null;       // last finished non-diff job, for its report
+let sortBy = 'path';      // comparison column the table is ordered by
+let sortAsc = true;
+let filterText = '';      // path substring the table is narrowed to
+let anchorKey = null;     // last row ticked without shift, for range selection
+let shown = [];           // the rows the table is showing, in display order
+let headTick = null;      // the select-everything-shown box
+let filterTimer = null;
+const rowNodes = new Map(); // match key -> { tr, tick } for the rendered table
 let startingFor = null;   // mapping asked to run, whose job id has not come back
 let startingKind = '';    // what that run is, so the page can name it
 
@@ -201,6 +213,13 @@ function resetMappingView(id) {
   comparison = null;
   picked = new Set();
   outcome = null;
+  // How the last mapping's rows were sorted and narrowed says nothing about
+  // this one's. A re-compare of the same mapping keeps them, which is what
+  // makes narrowing to one folder and comparing again worth doing.
+  sortBy = 'path';
+  sortAsc = true;
+  filterText = '';
+  anchorKey = null;
 }
 
 function selectMapping(id) {
@@ -526,9 +545,12 @@ async function onJobState(jobId) {
 
     if (job.kind === 'diff' && job.state === 'done' && job.result) {
       comparison = job.result;
-      // Everything actionable starts ticked: the common case is "do all of
-      // this", and unticking is easier than hunting for a select-all.
-      picked = new Set(comparison.rows.filter(isActionable).map((r) => r.match_key));
+      // Nothing starts ticked. A comparison runs to a thousand rows on a real
+      // share, and at that length the reading that changes nothing has to be
+      // the one that takes no work: you arm what you want rather than disarm
+      // what you do not. The header box still arms everything in one click.
+      picked = new Set();
+      anchorKey = null;
       outcome = null;
     } else if (job.state !== 'done' || job.kind !== 'diff') {
       outcome = job;
@@ -596,50 +618,176 @@ function renderOut() {
   put(host);
   if (outcome) add(host, outcomeCard(outcome));
   if (comparison) add(host, compareTable(comparison));
+  else { shown = []; rowNodes.clear(); headTick = null; }
   renderBar();
+  renderTally();
+}
+
+// listed is the comparison's rows minus the ones the "list unchanged files
+// too" switch is hiding. Both the table and the tally count from it, so the
+// two can never disagree about how many rows there are.
+const listed = (d) => d.rows.filter((r) => r.status !== 'same' || opt('opt-same'));
+
+// SORTS maps a column to what its rows are ordered by. Grouping is the point
+// at a thousand rows: ordering by what happens puts every deletion together,
+// and one shift-click then covers the lot.
+const SORTS = {
+  action: (r) => actionText(r.action),
+  status: (r) => (STATUS[r.status] || [r.status])[0],
+  local: (r) => (r.local ? r.local.size : -1),
+  remote: (r) => (r.remote ? r.remote.size : -1),
+  path: (r) => r.path.toLowerCase(),
+};
+
+// arrange narrows the rows to the filter and puts them in the asked-for order.
+// Everything that acts on a range — the header box, a shift-click — works on
+// what this returns, so what they do is always what is on screen.
+function arrange(rows) {
+  const needle = filterText.trim().toLowerCase();
+  const kept = needle ? rows.filter((r) => r.path.toLowerCase().includes(needle)) : rows.slice();
+  const key = SORTS[sortBy] || SORTS.path;
+  const dir = sortAsc ? 1 : -1;
+  kept.sort((a, b) => {
+    const ka = key(a), kb = key(b);
+    if (ka < kb) return -dir;
+    if (ka > kb) return dir;
+    // Ties fall back to path, so a column with a handful of distinct values is
+    // still readable inside each group instead of in arrival order.
+    const pa = a.path.toLowerCase(), pb = b.path.toLowerCase();
+    return pa < pb ? -1 : pa > pb ? 1 : 0;
+  });
+  return kept;
+}
+
+// sortHead is a column heading you can order by. The button carries the label
+// so it is reachable from the keyboard; the arrow says which way it is going.
+function sortHead(label, key, cls) {
+  const on = sortBy === key;
+  return el('th', { class: `sortable${cls ? ' ' + cls : ''}${on ? ' sorted' : ''}` },
+    el('button', {
+      class: 'sortbtn', text: label, title: `order by ${label}`,
+      onclick: () => {
+        if (sortBy === key) sortAsc = !sortAsc;
+        else { sortBy = key; sortAsc = true; }
+        anchorKey = null;   // the list its index pointed into is about to change
+        renderOut();
+      },
+    }),
+    on ? el('span', { class: 'arrow', text: sortAsc ? '▲' : '▼' }) : null);
+}
+
+// setPicked applies one state to a list of rows and repaints only those rows.
+// A range over a thousand of them must not rebuild the table, so the boxes and
+// the strike-through are set in place.
+function setPicked(rows, on) {
+  for (const r of rows) {
+    if (!isActionable(r)) continue;
+    if (on) picked.add(r.match_key); else picked.delete(r.match_key);
+    const n = rowNodes.get(r.match_key);
+    if (n) { n.tick.checked = on; n.tr.classList.toggle('on', on); }
+  }
+  renderBar();
+  renderTally();
+}
+
+// renderTally is the running count under the filter, and the state of the
+// header box. It says when a filter is hiding rows that are selected, because
+// Apply acts on everything selected and not only on what is on screen.
+function renderTally() {
+  const host = document.getElementById('tally');
+  if (!host || !comparison) return;
+  const live = shown.filter(isActionable);
+  const on = live.filter((r) => picked.has(r.match_key)).length;
+  if (headTick) {
+    headTick.checked = live.length > 0 && on === live.length;
+    headTick.indeterminate = on > 0 && on < live.length;
+  }
+  const total = listed(comparison).length;
+  const parts = [];
+  if (shown.length !== total) parts.push(`showing ${num(shown.length)} of ${num(total)}`);
+  parts.push(picked.size ? `${num(picked.size)} selected` : 'nothing selected yet');
+  const hidden = picked.size - on;
+  if (hidden > 0) parts.push(`${num(hidden)} not shown`);
+  host.textContent = parts.join(' · ');
 }
 
 function compareTable(d) {
-  const rows = d.rows.filter((r) => r.status !== 'same' || opt('opt-same'));
-  if (!rows.length) {
+  const all = listed(d);
+  shown = [];
+  rowNodes.clear();
+  headTick = null;
+  if (!all.length) {
     return el('div', { class: 'card' }, el('p', { class: 'ok', text: 'Nothing to do — both sides match.' }));
   }
 
-  const actionable = rows.filter(isActionable);
-  const allOn = actionable.length > 0 && actionable.every((r) => picked.has(r.match_key));
-  const head = el('input', { type: 'checkbox', title: 'select all' });
-  head.checked = allOn;
-  head.addEventListener('change', () => {
-    if (head.checked) actionable.forEach((r) => picked.add(r.match_key));
-    else picked.clear();
-    renderOut();
+  shown = arrange(all);
+
+  const head = el('input', { type: 'checkbox', title: 'select everything shown' });
+  headTick = head;
+  head.addEventListener('click', () => setPicked(shown, head.checked));
+
+  const filter = el('input', {
+    type: 'search', id: 'row-filter', placeholder: 'filter by path', value: filterText,
+  });
+  // Re-filter on a pause, not on a keystroke: rebuilding a thousand rows per
+  // letter is slow enough to swallow typing. Focus and caret are put back
+  // because the input the user is typing into is one of the rebuilt nodes.
+  filter.addEventListener('input', () => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => {
+      filterText = filter.value;
+      anchorKey = null;
+      renderOut();
+      const again = document.getElementById('row-filter');
+      if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+    }, 150);
   });
 
-  const card = el('div', { class: 'card' },
+  return el('div', { class: 'card' },
     d.truncated ? el('p', { class: 'warn', text:
-      `Showing the first ${d.rows.length} of ${d.total} rows. Narrow it with "only this folder" under ⋯.` }) : null,
+      `Showing the first ${num(d.rows.length)} of ${num(d.total)} rows. Narrow it with "only this folder" under ⋯.` }) : null,
+    el('div', { class: 'rowtools' }, filter,
+      el('span', { class: 'tally', id: 'tally' }),
+      el('span', { class: 'hint', text: 'shift-click a box to carry it across a range' })),
     el('div', { class: 'tablewrap' }, el('table', {},
       el('thead', {}, el('tr', {},
         el('th', { class: 'tick' }, head),
-        el('th', { text: 'what happens' }),
-        el('th', { text: 'why' }),
-        el('th', { class: 'num', text: 'here' }),
-        el('th', { class: 'num', text: 'far side' }),
-        el('th', { text: 'path' }))),
-      el('tbody', {}, rows.map(rowNode)))));
-  return card;
+        sortHead('what happens', 'action'),
+        sortHead('why', 'status'),
+        sortHead('here', 'local', 'num'),
+        sortHead('far side', 'remote', 'num'),
+        sortHead('path', 'path'))),
+      el('tbody', {}, shown.map(rowNode)))));
 }
 
 function rowNode(r) {
   const act = isActionable(r);
   const tick = el('input', { type: 'checkbox', disabled: !act });
   tick.checked = act && picked.has(r.match_key);
-  tick.addEventListener('change', () => {
-    if (tick.checked) picked.add(r.match_key); else picked.delete(r.match_key);
-    renderBar();
-  });
 
-  return el('tr', { class: act && !tick.checked ? 'off' : '' },
+  // click, not change: only a mouse event carries shiftKey, and by the time it
+  // fires the box already holds the state the user just asked for, which is the
+  // state a range should be given.
+  tick.addEventListener('click', (e) => {
+    const on = tick.checked;
+    if (e.shiftKey && anchorKey !== null && anchorKey !== r.match_key) {
+      const i = shown.findIndex((x) => x.match_key === anchorKey);
+      const j = shown.findIndex((x) => x.match_key === r.match_key);
+      if (i >= 0 && j >= 0) {
+        setPicked(shown.slice(Math.min(i, j), Math.max(i, j) + 1), on);
+        // The anchor stays where it was, so a second shift-click redraws the
+        // range from the same end rather than walking the start along with it.
+        return;
+      }
+    }
+    setPicked([r], on);
+    anchorKey = r.match_key;
+  });
+  // Shift-clicking otherwise drags the document selection across every row the
+  // range covers, which leaves the table looking like one long highlight.
+  tick.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });
+
+  const tr = el('tr', { class: act && tick.checked ? 'on' : '' },
     el('td', { class: 'tick' }, act ? tick : null),
     el('td', {}, r.action === 'conflict' ? resolveButtons(r) : actionLabel(r.action)),
     el('td', {}, statusTag(r.status)),
@@ -648,6 +796,8 @@ function rowNode(r) {
     el('td', { class: 'path' }, r.path,
       r.rename_from ? el('div', { class: 'note', text: `was ${r.rename_from}` }) : null,
       r.note ? el('div', { class: 'note', text: r.note }) : null));
+  if (act) rowNodes.set(r.match_key, { tr, tick });
+  return tr;
 }
 
 function resolveButtons(row) {
