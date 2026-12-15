@@ -108,6 +108,15 @@ function ms(n) {
 }
 function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
+// ago renders an age in the coarsest unit that still says something useful.
+function ago(secs) {
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${plural(mins, 'minute', 'minutes')} ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${plural(hrs, 'hour', 'hours')} ago`;
+  return `${plural(Math.round(hrs / 24), 'day', 'days')} ago`;
+}
+
 // num groups a count's digits. A comparison can run to five figures, and
 // "1,031 selected" is read at a glance where "1031" has to be counted.
 const num = (n) => n.toLocaleString();
@@ -170,6 +179,7 @@ let live = null;          // latest progress event
 let comparison = null;    // last comparison for the selected mapping
 let picked = new Set();   // match keys ticked for the next apply
 let outcome = null;       // last finished non-diff job, for its report
+let comparedAt = 0;       // when the comparison on screen was produced
 let sortBy = 'path';      // comparison column the table is ordered by
 let sortAsc = true;
 let filterText = '';      // path substring the table is narrowed to
@@ -194,8 +204,11 @@ async function refresh() {
   state = await api.get('/api/state');
   $('#config-path').textContent = state.config_path;
   $('#db-path').textContent = state.db_path || '';
-  if (selected !== null && !state.mappings.some((m) => m.id === selected)) selected = null;
-  if (selected === null && state.mappings.length) selected = state.mappings[0].id;
+  if (selected !== null && !state.mappings.some((m) => m.id === selected)) {
+    views.delete(selected);
+    selected = null;
+  }
+  if (selected === null && state.mappings.length) goToMapping(state.mappings[0].id);
   renderSidebar();
   renderDetail();
   // A page that loads while a job is running must show that job, not an idle
@@ -206,25 +219,52 @@ async function refresh() {
 
 const currentMapping = () => state.mappings.find((m) => m.id === selected) || null;
 
-// Per-mapping view state. Anything that changes `selected` must clear these,
-// or the new mapping renders with the previous one's results.
-function resetMappingView(id) {
-  selected = id;
-  comparison = null;
-  picked = new Set();
-  outcome = null;
-  // How the last mapping's rows were sorted and narrowed says nothing about
-  // this one's. A re-compare of the same mapping keeps them, which is what
-  // makes narrowing to one folder and comparing again worth doing.
-  sortBy = 'path';
-  sortAsc = true;
-  filterText = '';
+// views remembers each mapping's comparison, what was ticked on it, and how
+// its table was sorted and narrowed.
+//
+// Switching mapping used to throw all of that away, so coming back meant
+// comparing again — and a comparison is a full scan of both sides, which on a
+// share is minutes and on a sleeping drive is a spin-up. Looking at the other
+// mapping for a moment should not cost that. Nothing here is written to disk:
+// it lasts as long as the page does.
+const views = new Map();
+
+const blankView = () => ({
+  comparison: null, picked: new Set(), outcome: null, comparedAt: 0,
+  sortBy: 'path', sortAsc: true, filterText: '',
+});
+
+function stashView() {
+  if (selected === null) return;
+  views.set(selected, { comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText });
+}
+
+function loadView(id) {
+  const v = views.get(id) || blankView();
+  ({ comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText } = v);
+  // The anchor indexes into a row list that belongs to the table being left.
   anchorKey = null;
+}
+
+// goToMapping is the only way `selected` moves: it puts the current mapping's
+// view away and brings out the one being moved to.
+function goToMapping(id) {
+  stashView();
+  selected = id;
+  loadView(id);
+}
+
+// forgetMapping drops what is remembered about a mapping. Its settings have
+// changed, or it is new, so a remembered comparison describes a pair of folders
+// that is no longer the pair the mapping names.
+function forgetMapping(id) {
+  views.delete(id);
+  if (selected === id) loadView(id);
 }
 
 function selectMapping(id) {
   if (selected === id) return;
-  resetMappingView(id);
+  goToMapping(id);
   renderSidebar();
   renderDetail();
 }
@@ -264,7 +304,14 @@ function headline(m) {
   // carries the specific verb, and the headline should not flicker through a
   // second vocabulary on its way there.
   if (m.active_job || startingFor === m.id) return { text: 'Working…', cls: '' };
-  if (!comparison) return { text: 'Not compared yet.', cls: 'dim' };
+  if (!comparison) {
+    // A sync that wrote something leaves the comparison describing folders
+    // that have since changed, so it is dropped. "Not compared yet" sitting
+    // directly above the report of what was just copied reads as though the
+    // run never happened.
+    if (outcome && outcome.kind === 'sync') return { text: 'Not compared since that run.', cls: 'dim' };
+    return { text: 'Not compared yet.', cls: 'dim' };
+  }
 
   // Count what still needs deciding from the rows, not from the status
   // counters: once a conflict has been resolved the row has an action and is
@@ -277,11 +324,17 @@ function headline(m) {
     : comparison.rows.filter((r) => r.action === 'conflict' && !r.absorbed_by).length;
   const actionable = comparison.rows.filter(isActionable).length;
 
-  if (!actionable && !conflicts) return { text: 'Both sides match.', cls: 'ok' };
+  // A comparison kept across a mapping switch can be old enough to be wrong,
+  // and the page should say so rather than present it as what is there now.
+  // Nothing under a minute and a half is worth mentioning.
+  const age = comparedAt && Date.now() - comparedAt > 90_000
+    ? ` Compared ${ago(Math.round((Date.now() - comparedAt) / 1000))}.` : '';
+
+  if (!actionable && !conflicts) return { text: 'Both sides match.' + age, cls: 'ok' };
   const parts = [];
   if (actionable) parts.push(plural(actionable, 'difference', 'differences'));
   if (conflicts) parts.push(`${plural(conflicts, 'conflict', 'conflicts')} to decide`);
-  return { text: parts.join(', ') + '.', cls: conflicts ? 'warn' : '' };
+  return { text: parts.join(', ') + '.' + age, cls: conflicts ? 'warn' : '' };
 }
 
 // count adds up named counters, treating an absent one as zero.
@@ -552,6 +605,7 @@ async function onJobState(jobId) {
       picked = new Set();
       anchorKey = null;
       outcome = null;
+      comparedAt = Date.now();
     } else if (job.state !== 'done' || job.kind !== 'diff') {
       outcome = job;
       // A sync changes what the comparison described, so the old one is stale.
@@ -1276,6 +1330,8 @@ function mappingSheet(existing) {
     try {
       if (m) {
         await api.put(`/api/mappings/${m.id}`, body);
+        // The roots, the excludes or the case policy may have moved under it.
+        forgetMapping(m.id);
         closeSheet();
         refresh();
       } else {
@@ -1284,7 +1340,8 @@ function mappingSheet(existing) {
         // itself, and a fresh mapping's first act should be to show what
         // is different, not to wait for a button press.
         const saved = await api.post('/api/mappings', body);
-        resetMappingView(saved.id);
+        forgetMapping(saved.id);
+        goToMapping(saved.id);
         closeSheet();
         await refresh();
         run('diff');
@@ -1297,7 +1354,7 @@ async function removeMapping(id) {
   if (!await confirmSheet('Remove mapping',
     'The mapping is removed from the config. Its baseline and history stay in the database, ' +
     'so nothing on either disk is touched.', 'Remove', true)) return;
-  try { await api.del(`/api/mappings/${id}`); selected = null; refresh(); }
+  try { await api.del(`/api/mappings/${id}`); views.delete(id); selected = null; refresh(); }
   catch (err) { toast(err.message); }
 }
 
