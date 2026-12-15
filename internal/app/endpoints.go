@@ -21,10 +21,18 @@ func LocalEndpoint(root string) (core.Endpoint, error) {
 	// An empty path would resolve to the process's working directory and stat
 	// fine as a directory, silently pointing a mapping at wherever syncctl was
 	// started. With delete propagation on, that deletes files nobody pointed at.
+	//
+	// Expansion is checked as well as the raw value: an unset variable expands
+	// to nothing, so "$BACKUP_ROOT" with no such variable arrives at Abs as the
+	// empty string and lands on the working directory by the same route.
 	if strings.TrimSpace(root) == "" {
 		return core.Endpoint{}, fmt.Errorf("no local folder given")
 	}
-	abs, err := filepath.Abs(os.ExpandEnv(root))
+	expanded := os.ExpandEnv(root)
+	if strings.TrimSpace(expanded) == "" {
+		return core.Endpoint{}, fmt.Errorf("%s expands to an empty path", root)
+	}
+	abs, err := filepath.Abs(expanded)
 	if err != nil {
 		return core.Endpoint{}, err
 	}

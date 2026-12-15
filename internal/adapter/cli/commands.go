@@ -183,14 +183,14 @@ func cmdMappingsAdd(ctx context.Context, e *env, fs *flag.FlagSet, args []string
 		return fail(usageErr{fmt.Errorf("--case must be fold or sensitive, got %q", *casePolicy)})
 	}
 
-	localEP, err := localEndpoint(*local)
+	localEP, err := app.LocalEndpoint(*local)
 	if err != nil {
 		return fail(err)
 	}
 
 	var remoteEP core.Endpoint
 	if *remoteLocal != "" {
-		remoteEP, err = localEndpoint(*remoteLocal)
+		remoteEP, err = app.LocalEndpoint(*remoteLocal)
 		if err != nil {
 			return fail(err)
 		}
@@ -234,24 +234,6 @@ func cmdMappingsAdd(ctx context.Context, e *env, fs *flag.FlagSet, args []string
 		fmt.Fprintln(os.Stderr, "warning: could not identify the volume for the local root; the mapping is bound to the path only")
 	}
 	return ExitOK
-}
-
-// localEndpoint records the volume identity alongside the path, so the mapping
-// survives a drive letter or mount point changing.
-func localEndpoint(root string) (core.Endpoint, error) {
-	abs, err := absPath(root)
-	if err != nil {
-		return core.Endpoint{}, err
-	}
-	if fi, err := os.Stat(abs); err != nil {
-		return core.Endpoint{}, err
-	} else if !fi.IsDir() {
-		return core.Endpoint{}, fmt.Errorf("%s is not a directory", abs)
-	}
-	// A volume we cannot identify is recorded as empty, which VerifyVolume
-	// treats as "unchecked" rather than "matches".
-	vol, _ := platform.VolumeID(abs)
-	return core.Endpoint{Kind: core.EndpointLocal, Root: abs, VolumeID: vol}, nil
 }
 
 func cmdScan(ctx context.Context, e *env, fs *flag.FlagSet, args []string) int {

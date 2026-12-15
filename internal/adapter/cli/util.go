@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 )
-
-func absPath(p string) (string, error) { return filepath.Abs(p) }
 
 func newLineWriter(w io.Writer) *json.Encoder { return json.NewEncoder(w) }
 
