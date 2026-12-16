@@ -183,11 +183,14 @@ let comparedAt = 0;       // when the comparison on screen was produced
 let sortBy = 'path';      // comparison column the table is ordered by
 let sortAsc = true;
 let filterText = '';      // path substring the table is narrowed to
+let grouped = true;       // gather rows into folder sections
+let collapsed = new Set();// folders whose rows are folded away
 let anchorKey = null;     // last row ticked without shift, for range selection
 let shown = [];           // the rows the table is showing, in display order
 let headTick = null;      // the select-everything-shown box
 let filterTimer = null;
-const rowNodes = new Map(); // match key -> { tr, tick } for the rendered table
+const rowNodes = new Map();   // match key -> { tr, tick } for the rendered table
+const groupNodes = new Map(); // folder -> { tick, rows } for the section headings
 let startingFor = null;   // mapping asked to run, whose job id has not come back
 let startingKind = '';    // what that run is, so the page can name it
 
@@ -231,17 +234,19 @@ const views = new Map();
 
 const blankView = () => ({
   comparison: null, picked: new Set(), outcome: null, comparedAt: 0,
-  sortBy: 'path', sortAsc: true, filterText: '',
+  sortBy: 'path', sortAsc: true, filterText: '', grouped: true, collapsed: new Set(),
 });
 
 function stashView() {
   if (selected === null) return;
-  views.set(selected, { comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText });
+  views.set(selected, {
+    comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText, grouped, collapsed,
+  });
 }
 
 function loadView(id) {
   const v = views.get(id) || blankView();
-  ({ comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText } = v);
+  ({ comparison, picked, outcome, comparedAt, sortBy, sortAsc, filterText, grouped, collapsed } = v);
   // The anchor indexes into a row list that belongs to the table being left.
   anchorKey = null;
 }
@@ -713,6 +718,69 @@ function arrange(rows) {
   return kept;
 }
 
+// sectionsOf gathers rows into folder sections, keeping the order they are
+// already in. The chosen sort therefore decides both the order inside a
+// section and, by where its first row lands, the order of the sections.
+function sectionsOf(rows) {
+  const out = [];
+  const byDir = new Map();
+  for (const r of rows) {
+    const cut = r.path.lastIndexOf('/');
+    const dir = cut < 0 ? '' : r.path.slice(0, cut);
+    let g = byDir.get(dir);
+    if (!g) { g = { dir, rows: [] }; byDir.set(dir, g); out.push(g); }
+    g.rows.push(r);
+  }
+  return out;
+}
+
+// sectionRow is a folder's heading: fold it away, or take the whole folder in
+// one tick. Collapsing is only a matter of what is drawn — a folded section's
+// rows are still in the list a range runs over and still counted by the tally,
+// because a row that has been put out of sight has not been deselected.
+function sectionRow(g, cols) {
+  const open = !collapsed.has(g.dir);
+  const live = g.rows.filter(isActionable);
+  const on = live.filter((r) => picked.has(r.match_key)).length;
+
+  const tick = el('input', {
+    type: 'checkbox', disabled: !live.length,
+    title: live.length ? 'select this folder' : 'nothing here can be acted on',
+  });
+  tick.checked = live.length > 0 && on === live.length;
+  tick.indeterminate = on > 0 && on < live.length;
+  tick.addEventListener('click', () => setPicked(g.rows, tick.checked));
+  if (live.length) groupNodes.set(g.dir, { tick, rows: g.rows });
+
+  const size = g.rows.reduce(
+    (n, r) => n + ((r.local && r.local.size) || (r.remote && r.remote.size) || 0), 0);
+
+  return el('tr', { class: 'group' },
+    el('td', { class: 'tick' }, tick),
+    el('td', { colspan: String(cols - 1) },
+      el('button', {
+        class: 'caret', text: open ? '▾' : '▸',
+        title: open ? 'fold this folder away' : 'show this folder',
+        onclick: () => {
+          if (open) collapsed.add(g.dir); else collapsed.delete(g.dir);
+          renderOut();
+        },
+      }),
+      el('span', { class: 'gdir', text: g.dir || 'the top level' }),
+      el('span', { class: 'dim', text: ` ${plural(g.rows.length, 'row', 'rows')} · ${bytes(size)}` })));
+}
+
+// refreshSections re-reads the heading ticks after a change to the selection,
+// so a folder whose rows were taken one at a time still shows as whole.
+function refreshSections() {
+  for (const { tick, rows } of groupNodes.values()) {
+    const live = rows.filter(isActionable);
+    const on = live.filter((r) => picked.has(r.match_key)).length;
+    tick.checked = live.length > 0 && on === live.length;
+    tick.indeterminate = on > 0 && on < live.length;
+  }
+}
+
 // sortHead is a column heading you can order by. The button carries the label
 // so it is reachable from the keyboard; the arrow says which way it is going.
 function sortHead(label, key, cls) {
@@ -740,6 +808,7 @@ function setPicked(rows, on) {
     const n = rowNodes.get(r.match_key);
     if (n) { n.tick.checked = on; n.tr.classList.toggle('on', on); }
   }
+  refreshSections();
   renderBar();
   renderTally();
 }
@@ -769,16 +838,37 @@ function compareTable(d) {
   const all = listed(d);
   shown = [];
   rowNodes.clear();
+  groupNodes.clear();
   headTick = null;
   if (!all.length) {
     return el('div', { class: 'card' }, el('p', { class: 'ok', text: 'Nothing to do — both sides match.' }));
   }
 
-  shown = arrange(all);
+  const ordered = arrange(all);
+  const sections = grouped ? sectionsOf(ordered) : null;
+  // With sections on, the order rows appear in is the order the sections put
+  // them in, and that is the order a range has to follow.
+  shown = sections ? sections.flatMap((g) => g.rows) : ordered;
 
   const head = el('input', { type: 'checkbox', title: 'select everything shown' });
   headTick = head;
   head.addEventListener('click', () => setPicked(shown, head.checked));
+
+  const group = el('input', { type: 'checkbox', id: 'opt-group' });
+  group.checked = grouped;
+  group.addEventListener('change', () => { grouped = group.checked; renderOut(); });
+
+  // One control, because the only thing worth doing to every section at once
+  // is the opposite of whatever most of them are.
+  const anyOpen = sections ? sections.some((g) => !collapsed.has(g.dir)) : false;
+  const foldAll = el('button', {
+    class: 'linkish', text: anyOpen ? 'fold all' : 'show all',
+    onclick: () => {
+      if (anyOpen) for (const g of sections) collapsed.add(g.dir);
+      else collapsed.clear();
+      renderOut();
+    },
+  });
 
   const filter = el('input', {
     type: 'search', id: 'row-filter', placeholder: 'filter by path', value: filterText,
@@ -801,6 +891,8 @@ function compareTable(d) {
     d.truncated ? el('p', { class: 'warn', text:
       `Showing the first ${num(d.rows.length)} of ${num(d.total)} rows. Narrow it with "only this folder" under ⋯.` }) : null,
     el('div', { class: 'rowtools' }, filter,
+      el('label', { class: 'check' }, group, 'by folder'),
+      sections && sections.length > 1 ? foldAll : null,
       el('span', { class: 'tally', id: 'tally' }),
       el('span', { class: 'hint', text: 'shift-click a box to carry it across a range' })),
     el('div', { class: 'tablewrap' }, el('table', {},
@@ -811,7 +903,12 @@ function compareTable(d) {
         sortHead('here', 'local', 'num'),
         sortHead('far side', 'remote', 'num'),
         sortHead('path', 'path'))),
-      el('tbody', {}, shown.map(rowNode)))));
+      el('tbody', {}, sections
+        ? sections.flatMap((g) => [
+            sectionRow(g, 6),
+            ...(collapsed.has(g.dir) ? [] : g.rows.map(rowNode)),
+          ])
+        : shown.map(rowNode)))));
 }
 
 function rowNode(r) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -130,6 +131,61 @@ func TestWalkExcludesDebris(t *testing.T) {
 	}
 	if got := paths(res.Entries); !reflect.DeepEqual(got, []string{"keep.mkv"}) {
 		t.Errorf("entries = %v, want only keep.mkv", got)
+	}
+}
+
+// A share's trash holds precisely the files the user threw away. Comparing it
+// proposes copying them back, and with delete propagation on, emptying the
+// trash on one side proposes deleting live files on the other. Every platform
+// spells it differently and a share that two kinds of machine have touched
+// carries more than one spelling at once.
+func TestWalkExcludesEveryPlatformsTrash(t *testing.T) {
+	bins := []string{
+		".Trash-1000", ".Trash-1001", ".Trash", ".Trashes", // linux, macOS
+		"$RECYCLE.BIN", "RECYCLER", // windows
+		"#recycle", "@eaDir", // synology
+		"lost+found",
+	}
+	entries := []core.DirEntry{file("keep.mkv", 1, 1)}
+	for _, b := range bins {
+		entries = append(entries, dir(b))
+	}
+
+	l := &fakeLister{tree: map[string][]core.DirEntry{"": entries}}
+	res, err := Walk(context.Background(), l, match.New(core.CaseFold),
+		Options{Timeouts: fastTimeouts()}, events.Discard, core.SideLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(res.Entries); !reflect.DeepEqual(got, []string{"keep.mkv"}) {
+		t.Errorf("entries = %v, want only keep.mkv; a trash folder reached the comparison", got)
+	}
+}
+
+// The defaults must not reach past the names the system owns. ".Trash-*" is
+// the freedesktop spelling and nothing else should answer to it.
+func TestWalkKeepsFilesWhoseNamesMerelyResembleDebris(t *testing.T) {
+	keep := []string{
+		"Trash", "trash.txt", "My .Trash notes.md", "Trash-1000.txt",
+		"recycle.csv", "eaDir", "desktop.ini.bak", "found",
+	}
+	var entries []core.DirEntry
+	for _, k := range keep {
+		entries = append(entries, file(k, 1, 1))
+	}
+
+	l := &fakeLister{tree: map[string][]core.DirEntry{"": entries}}
+	res, err := Walk(context.Background(), l, match.New(core.CaseFold),
+		Options{Timeouts: fastTimeouts()}, events.Discard, core.SideLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := paths(res.Entries)
+	sort.Strings(got)
+	want := append([]string(nil), keep...)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %v, want %v; a default swallowed a user's own file", got, want)
 	}
 }
 

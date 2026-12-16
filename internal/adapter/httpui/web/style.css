@@ -200,3 +200,22 @@ th.sortable .sortbtn {
 th.sortable .sortbtn:hover { color: var(--fg); }
 th.sorted .sortbtn { color: var(--fg); }
 th .arrow { font-size: 9px; color: var(--dim); }
+
+/* A folder heading inside the comparison. It has to read as a divider rather
+   than as another row, or a long table turns into a wall of near-identical
+   lines again. */
+tr.group > td { background: var(--panel-2); border-top: 1px solid var(--line); padding-top: 7px; padding-bottom: 7px; }
+tr.group .gdir { font-family: var(--mono); font-size: 12px; color: var(--fg); }
+tr.group .dim { font-size: 11px; }
+.caret {
+  background: none; border: 0; border-radius: 0; cursor: pointer;
+  color: var(--dim); font-size: 10px; padding: 0 7px 0 0; width: 18px;
+}
+.caret:hover { color: var(--fg); }
+
+/* A control that belongs in a line of text rather than in a row of buttons. */
+.linkish {
+  background: none; border: 0; padding: 0; color: var(--accent);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.linkish:hover { text-decoration: underline; }

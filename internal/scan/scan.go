@@ -24,17 +24,47 @@ import (
 
 // DefaultExcludes are filesystem debris and app-owned names.
 //
-// These match app-generated staging names exactly; they deliberately do not
-// hide ordinary user files that merely end in .bak.
+// Every entry is a name the operating system, the NAS firmware or this program
+// owns. None of them is a name a person would give a file, which is the test
+// for belonging here: patterns that could plausibly match someone's own work
+// are a mapping's own --exclude, not a default they never asked for.
+//
+// Trash matters more than the rest. A share's deleted-items folder holds
+// exactly the files the user got rid of, so comparing it proposes copying them
+// back, and with delete propagation on, a tidy-up on one side turns into a
+// deletion spree on the other. Each platform spells it differently and all the
+// spellings turn up on a share that more than one kind of machine has touched.
 var DefaultExcludes = []string{
 	"Thumbs.db",
 	".DS_Store",
 	"desktop.ini",
-	"$RECYCLE.BIN",
 	"System Volume Information",
-	".sync-trash",
+	"lost+found",
+
+	// Trash, by platform. ".Trash-1000" is the freedesktop spelling on a
+	// volume that is not the user's own disk: the suffix is their numeric uid,
+	// so it is a different name for every account that has used the share.
+	"$RECYCLE.BIN",
+	"RECYCLER",
+	".Trash",
+	".Trash-*",
+	".Trashes",
+	"#recycle",
+
+	// macOS and netatalk sidecars, and Synology's own index directories, which
+	// appear beside every folder on a Synology share.
+	".Spotlight-V100",
+	".DocumentRevisions-V100",
+	".TemporaryItems",
+	".fseventsd",
+	".AppleDouble",
+	".AppleDB",
+	".AppleDesktop",
+	"@eaDir",
+
 	// App-owned staging and backup files. The infix is distinctive on purpose:
 	// a generic "*.bak" pattern would hide the user's own backups.
+	".sync-trash",
 	"*.smbsync-cp-*",
 	"*.smbsync-bak-*",
 }
