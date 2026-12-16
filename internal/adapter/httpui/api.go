@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sean5446/smb-sync/internal/app"
+	"github.com/sean5446/smb-sync/internal/buildinfo"
 	"github.com/sean5446/smb-sync/internal/config"
 	"github.com/sean5446/smb-sync/internal/core"
 	"github.com/sean5446/smb-sync/internal/diff"
@@ -94,8 +95,14 @@ type mappingView struct {
 }
 
 type stateView struct {
-	ConfigPath  string           `json:"config_path"`
-	DBPath      string           `json:"db_path"`
+	ConfigPath string `json:"config_path"`
+	DBPath     string `json:"db_path"`
+	// Build names the code this binary was made from. The page is compiled
+	// into the binary, so an old syncctl serves an old page and reloading the
+	// browser cannot fix it. Showing the revision is what makes "the feature
+	// is missing" distinguishable from "this binary predates the feature".
+	Build       string           `json:"build"`
+	BuildDetail string           `json:"build_detail"`
 	Connections []connectionView `json:"connections"`
 	Mappings    []mappingView    `json:"mappings"`
 	Jobs        []JobView        `json:"jobs"`
@@ -110,8 +117,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	// Empty lists are emitted as [], never null. A nil slice marshals to null,
 	// and a client that has to tell "no connections" from "the field is
 	// missing" will eventually get it wrong in one place and not the other.
+	build := buildinfo.Read()
 	out := stateView{
 		ConfigPath:  cfg.Path(),
+		Build:       build.Short(),
+		BuildDetail: build.Long(),
 		Jobs:        s.jobs.List(),
 		Connections: []connectionView{},
 		Mappings:    []mappingView{},

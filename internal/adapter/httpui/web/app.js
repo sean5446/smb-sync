@@ -207,6 +207,11 @@ async function refresh() {
   state = await api.get('/api/state');
   $('#config-path').textContent = state.config_path;
   $('#db-path').textContent = state.db_path || '';
+  // Which code this is. The page comes out of the binary, so when the two
+  // disagree about what exists, this is the line that says why.
+  const build = $('#build');
+  build.textContent = state.build || '';
+  build.title = state.build_detail || '';
   if (selected !== null && !state.mappings.some((m) => m.id === selected)) {
     views.delete(selected);
     selected = null;

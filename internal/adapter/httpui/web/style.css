@@ -219,3 +219,8 @@ tr.group .dim { font-size: 11px; }
   font: inherit; font-size: 12px; cursor: pointer;
 }
 .linkish:hover { text-decoration: underline; }
+
+/* Which build this is. It sits with the paths because it answers the same
+   kind of question — what exactly am I looking at — and it has to be legible
+   without being the first thing anyone reads. */
+#build { margin-left: auto; padding-left: 14px; white-space: nowrap; cursor: help; }

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sean5446/smb-sync/internal/app"
+	"github.com/sean5446/smb-sync/internal/buildinfo"
 	"github.com/sean5446/smb-sync/internal/config"
 	"github.com/sean5446/smb-sync/internal/core"
 	"github.com/sean5446/smb-sync/internal/smb"
@@ -47,6 +48,7 @@ Commands:
   ui                               serve the browser UI on loopback
   doctor                           check config, connectivity, and platform
   config path                      print the config file location
+  version                          print which build this is
 
 Scan and compare commands accept --path to scope to one folder. Scanning costs
 one round trip per directory, so scoping is the difference between seconds and
@@ -112,6 +114,17 @@ func splitGlobals(args []string) (globals, []string, error) {
 
 // Run executes one command and returns the process exit code.
 func Run(ctx context.Context, args []string) int {
+	// Answered before anything else is parsed. The reason to ask is usually
+	// that the binary is behaving like a different version of itself, and a
+	// config file it cannot read must not stand between the user and the
+	// answer.
+	for _, a := range args {
+		if a == "version" || a == "--version" || a == "-version" || a == "-v" {
+			fmt.Fprintln(os.Stdout, buildinfo.Read().Long())
+			return ExitOK
+		}
+	}
+
 	pre, args, err := splitGlobals(args)
 	if err != nil {
 		return ExitUsage
